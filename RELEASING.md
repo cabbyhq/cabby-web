@@ -45,8 +45,8 @@ with three files attached: the package (`cabby-web-<version>.tgz`) and the singl
 Users then install with either line:
 
 ```sh
-npm install github:DaniG2k/cabby-web#v0.1.0
-npm install https://github.com/DaniG2k/cabby-web/releases/download/v0.1.0/cabby-web-0.1.0.tgz
+npm install github:cabbyhq/cabby-web#v0.1.0
+npm install https://github.com/cabbyhq/cabby-web/releases/download/v0.1.0/cabby-web-0.1.0.tgz
 ```
 
 The `.tgz` is not committed (`.gitignore`); it is rebuilt by `npm pack` for each release.

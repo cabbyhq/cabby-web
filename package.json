@@ -5,9 +5,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DaniG2k/cabby-web.git"
+    "url": "git+https://github.com/cabbyhq/cabby-web.git"
   },
-  "homepage": "https://github.com/DaniG2k/cabby-web#readme",
+  "homepage": "https://github.com/cabbyhq/cabby-web#readme",
   "keywords": [
     "cabby",
     "websocket",
