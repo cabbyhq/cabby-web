@@ -27,7 +27,7 @@ const single = (entry, outfile, name) =>
     format: "esm",
     target: "es2022",
     legalComments: "none",
-    banner: { js: `/*! ${name} ${version} | MIT License | https://github.com/DaniG2k/cabby-web */` },
+    banner: { js: `/*! ${name} ${version} | MIT License | https://github.com/cabbyhq/cabby-web */` },
     logLevel: "warning",
   });
 

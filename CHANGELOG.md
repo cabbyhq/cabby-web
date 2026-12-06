@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The repository moved to `github.com/cabbyhq/cabby-web`; links, package metadata and install
+  commands name the new location.
+
 ## 0.4.1 (2026-11-30)
 
 The session header stays on the page's own origin, and a subscribe the server leaves unanswered

@@ -1,6 +1,6 @@
 # @cabby/web
 
-The browser client for [Cabby](https://github.com/DaniG2k/cabby), the real-time server. No
+The browser client for [Cabby](https://github.com/cabbyhq/cabby), the real-time server. No
 dependencies, about 3.9 KB minified and gzipped. Missed messages come back after a short
 disconnect, and a server-rendered page gets those broadcast [since it was
 rendered](#server-rendered-pages-since); signed streams, whispers and presence work out of the
@@ -12,13 +12,13 @@ The package is not on the npm registry, so `npm install @cabby/web` will not fin
 from GitHub, or from the file attached to a release; either way it is imported as `@cabby/web`.
 
 ```sh
-npm install github:DaniG2k/cabby-web#v0.4.1
-npm install https://github.com/DaniG2k/cabby-web/releases/download/v0.4.1/cabby-web-0.4.1.tgz
+npm install github:cabbyhq/cabby-web#v0.4.1
+npm install https://github.com/cabbyhq/cabby-web/releases/download/v0.4.1/cabby-web-0.4.1.tgz
 ```
 
 Installing from GitHub builds the package on your machine (npm fetches its build tools for that
 step only); the release file is already built. Rails apps on
-[cabby-rails](https://github.com/DaniG2k/cabby-rails) with import maps get the client from the
+[cabby-rails](https://github.com/cabbyhq/cabby-rails) with import maps get the client from the
 gem and need neither.
 
 ### Without a bundler
