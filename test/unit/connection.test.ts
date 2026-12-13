@@ -383,6 +383,100 @@ test("connect() after the client stopped on token_expired asks refreshToken firs
   assert.equal(tokenOf(FakeSocket.last), "fresh");
 });
 
+test("connect() after a token_expired stop with reconnect: false asks refreshToken", async () => {
+  let calls = 0;
+  const c = client({ token: "old", refreshToken: () => `new${++calls}`, reconnect: false });
+  FakeSocket.last.welcome();
+  expire(FakeSocket.last);
+  assert.equal(c.state, "closed");
+  c.connect();
+  await flush();
+  assert.equal(calls, 1);
+  assert.equal(tokenOf(FakeSocket.last), "new1");
+});
+
+test("connect() after close() during the backoff of a token_expired asks refreshToken", async () => {
+  let calls = 0;
+  const c = client({ token: "old", refreshToken: () => `new${++calls}`, reconnect: FAST });
+  FakeSocket.last.welcome();
+  expire(FakeSocket.last);
+  c.close();
+  c.connect();
+  await flush();
+  assert.equal(calls, 1);
+  assert.equal(FakeSocket.instances.length, 2);
+  assert.equal(tokenOf(FakeSocket.last), "new1");
+});
+
+test("connect() after close() while refreshToken was pending asks it again", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  const pending: ((token: string) => void)[] = [];
+  const c = client(
+    { refreshToken: () => new Promise<string>((resolve) => pending.push(resolve)), reconnect: FAST },
+    `${URL}?jid=old`,
+  );
+  FakeSocket.last.welcome();
+  expire(FakeSocket.last);
+  t.mock.timers.tick(75);
+  await flush();
+  assert.equal(pending.length, 1);
+  c.close();
+  pending[0]!("late");
+  await flush();
+  c.connect();
+  await flush();
+  assert.equal(pending.length, 2);
+  assert.equal(FakeSocket.instances.length, 1, "no dial with the expired token");
+  pending[1]!("fresh");
+  await flush();
+  assert.equal(FakeSocket.last.url, `${URL}?jid=fresh&sid=sid-1`);
+  assert.equal(tokenOf(FakeSocket.last), "fresh");
+});
+
+test("connect(), close() and connect() again after a stop on a refresh with no token still refreshes", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  const pending: ((token: string | undefined) => void)[] = [];
+  const c = client({
+    token: "old",
+    reconnect: FAST,
+    refreshToken: () => new Promise<string | undefined>((resolve) => pending.push(resolve)),
+  });
+  expire(FakeSocket.last);
+  t.mock.timers.tick(75);
+  await flush();
+  pending[0]!(undefined);
+  await flush();
+  expire(FakeSocket.last);
+  assert.equal(c.state, "closed");
+
+  c.connect(); // asks refreshToken, which is still pending when the client closes
+  await flush();
+  c.close();
+  c.connect();
+  await flush();
+  assert.equal(pending.length, 3);
+  assert.equal(FakeSocket.instances.length, 2, "no dial without asking first");
+  pending[2]!("fresh");
+  await flush();
+  assert.equal(tokenOf(FakeSocket.last), "fresh");
+});
+
+test("connect() after an unauthorized stop that followed a refresh with no token asks refreshToken", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  let calls = 0;
+  const c = client({ token: "old", refreshToken: () => (++calls === 1 ? undefined : "fresh"), reconnect: FAST });
+  expire(FakeSocket.last);
+  t.mock.timers.tick(75);
+  await flush();
+  FakeSocket.last.receive({ type: "disconnect", reason: "unauthorized", reconnect: false });
+  FakeSocket.last.drop(1000);
+  assert.equal(c.state, "closed");
+  c.connect();
+  await flush();
+  assert.equal(calls, 2);
+  assert.equal(tokenOf(FakeSocket.last), "fresh");
+});
+
 test("a failing token function counts as a failed attempt", async (t) => {
   t.mock.method(Math, "random", () => 0.5);
   let n = 0;

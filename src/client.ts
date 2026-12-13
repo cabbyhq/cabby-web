@@ -35,7 +35,8 @@ export interface ClientOptions {
   refreshToken?: () => string | undefined | Promise<string | undefined>;
   /**
    * The URL's query parameter that holds a token (default "jid", as the server's --jwt_param). Once
-   * refreshToken has run, the client sends its token there instead, or leaves the parameter out.
+   * refreshToken has run, if the URL has it, the client sends the new token there, or leaves the
+   * parameter out without one.
    */
   tokenParam?: string;
   /** The WebSocket implementation (default: the global WebSocket). */
@@ -169,8 +170,9 @@ export class Client extends Emitter<ClientEvents> {
     if (this.#current === "connecting" || this.#current === "connected") return;
     this.#stopped = false;
     this.#attempts = 0;
-    // Without a token the server has no reason to answer token_expired: ask for one first.
-    this.#refreshing = this.#refreshGaveNone && !!this.#options.refreshToken;
+    // A refresh still owed (token_expired, then a stop or close()) is done first; so is one when
+    // the last gave no token, since the server has no reason to answer token_expired without one.
+    this.#refreshing ||= this.#refreshGaveNone;
     this.#refreshGaveNone = false;
     this.#open();
   }

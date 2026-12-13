@@ -5,13 +5,14 @@
 - The repository moved to `github.com/cabbyhq/cabby-web`; links, package metadata and install
   commands name the new location.
 - After `refreshToken` runs, the expired token in the URL's query is no longer sent: the token
-  parameter (`tokenParam`, a new option, default `jid`, the server's `--jwt_param`) carries the new
-  token, or is left out of the URL when the refresh gives none. A `refreshToken` that gives no
+  parameter (`tokenParam`, a new option, default `jid`, the server's `--jwt_param`), if the URL has
+  it, carries the new token, or is left out of the URL when the refresh gives none. A `refreshToken` that gives no
   token (after a logout, say) used to leave the expired token in the URL, so the server answered
   `token_expired` again and the client reconnected without end; it now connects with no token at
   all. If the server still answers `token_expired` after such a refresh, before any connection is
-  welcomed, the client stops, as for any other `reconnect: false`; `connect()` then asks
-  `refreshToken` again before it connects.
+  welcomed, the client stops, as for any other `reconnect: false`. Whenever the last refresh gave
+  no token and no connection was welcomed since, `connect()` asks `refreshToken` again before it
+  connects, also after the server stopped the client with `unauthorized`.
 
 ## 0.4.1 (2026-11-30)
 
