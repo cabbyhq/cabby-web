@@ -34,8 +34,8 @@ export interface ClientOptions {
    */
   refreshToken?: () => string | undefined | Promise<string | undefined>;
   /**
-   * The URL's query parameter that holds a token (default "jid"). The client stops sending it once
-   * refreshToken has given a token, or none.
+   * The URL's query parameter that holds a token (default "jid", as the server's --jwt_param). Once
+   * refreshToken has run, the client sends its token there instead, or leaves the parameter out.
    */
   tokenParam?: string;
   /** The WebSocket implementation (default: the global WebSocket). */
@@ -84,7 +84,7 @@ export class Client extends Emitter<ClientEvents> {
   #current: ClientState = "idle";
   #token: ClientOptions["token"];
   #refreshing = false;
-  /** The last refresh gave no token: another token_expired is not worth a retry. */
+  /** The last refresh gave no token: until a connection is welcomed, another token_expired is final. */
   #refreshGaveNone = false;
   #sid: string | undefined;
   #wasRestored = false;
@@ -169,6 +169,8 @@ export class Client extends Emitter<ClientEvents> {
     if (this.#current === "connecting" || this.#current === "connected") return;
     this.#stopped = false;
     this.#attempts = 0;
+    // Without a token the server has no reason to answer token_expired: ask for one first.
+    this.#refreshing = this.#refreshGaveNone && !!this.#options.refreshToken;
     this.#refreshGaveNone = false;
     this.#open();
   }
@@ -204,7 +206,7 @@ export class Client extends Emitter<ClientEvents> {
         this.#token = token;
         this.#refreshing = false;
         this.#refreshGaveNone = !token;
-        this.#url = withParam(this.#url, this.#options.tokenParam ?? TOKEN_PARAM, undefined);
+        this.#url = withToken(this.#url, this.#options.tokenParam ?? TOKEN_PARAM, token);
       }
       this.#dial(token);
     };
@@ -331,6 +333,7 @@ export class Client extends Emitter<ClientEvents> {
   #welcome(frame: Frame): void {
     this.#welcomed = true;
     this.#attempts = 0;
+    this.#refreshGaveNone = false;
     this.#sid = typeof frame.sid === "string" && frame.sid ? frame.sid : undefined;
     this.#wasRestored = frame.restored === true;
     this.#current = "connected";
@@ -388,10 +391,17 @@ function resolveUrl(url: string): string {
   return resolved.toString();
 }
 
-/** The URL with the query parameter set, or removed when the value is undefined. */
-function withParam(url: string, name: string, value: string | undefined): string {
+function withParam(url: string, name: string, value: string): string {
   const u = new URL(url);
-  if (value === undefined) u.searchParams.delete(name);
-  else u.searchParams.set(name, value);
+  u.searchParams.set(name, value);
+  return u.toString();
+}
+
+/** The URL with its token parameter, if it has one, set to the token, or removed without one. */
+function withToken(url: string, name: string, token: string | undefined): string {
+  const u = new URL(url);
+  if (!u.searchParams.has(name)) return url;
+  if (token) u.searchParams.set(name, token);
+  else u.searchParams.delete(name);
   return u.toString();
 }

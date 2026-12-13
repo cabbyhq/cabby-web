@@ -295,8 +295,19 @@ test("a refreshed token replaces the one in the URL, named by tokenParam", async
   expire(FakeSocket.last);
   t.mock.timers.tick(75);
   await flush();
-  assert.equal(FakeSocket.last.url, `${URL}?jid=kept`);
+  assert.equal(FakeSocket.last.url, `${URL}?token=fresh&jid=kept`);
   assert.equal(tokenOf(FakeSocket.last), "fresh");
+});
+
+test("a refresh leaves a URL without the token parameter as it is", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  const url = `${URL}?room=a%20b`;
+  client({ refreshToken: async () => undefined, reconnect: FAST }, url);
+  expire(FakeSocket.last);
+  t.mock.timers.tick(75);
+  await flush();
+  assert.equal(FakeSocket.instances.length, 2);
+  assert.equal(FakeSocket.last.url, url);
 });
 
 test("token_expired after a refresh that gave no token stops the client", async (t) => {
@@ -333,21 +344,42 @@ test("after a refresh that gave no token, a dropped connection reconnects withou
   assert.equal(c.state, "connecting");
 });
 
-test("a refresh that gives a token again refreshes on the next token_expired", async (t) => {
+test("a connection made after a refresh that gave no token refreshes again on the next token_expired", async (t) => {
   t.mock.method(Math, "random", () => 0.5);
-  const tokens = [undefined, "fresh"];
   let calls = 0;
-  const c = client({ token: "old", refreshToken: () => tokens[calls++], reconnect: FAST });
+  client({ token: "old", refreshToken: () => (++calls === 1 ? undefined : "fresh"), reconnect: FAST });
   expire(FakeSocket.last);
   t.mock.timers.tick(75);
   await flush();
-  FakeSocket.last.welcome();
-  c.close();
-  c.connect(); // the page has a token again: a new start refreshes as before
+  FakeSocket.last.welcome(); // a cookie the refresh renewed was enough
   expire(FakeSocket.last);
   t.mock.timers.tick(75);
   await flush();
   assert.equal(calls, 2);
+  assert.equal(tokenOf(FakeSocket.last), "fresh");
+});
+
+test("connect() after the client stopped on token_expired asks refreshToken first", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  let calls = 0;
+  const c = client({ token: "old", refreshToken: () => (++calls < 3 ? undefined : "fresh"), reconnect: FAST });
+  expire(FakeSocket.last);
+  t.mock.timers.tick(75);
+  await flush();
+  expire(FakeSocket.last);
+  assert.equal(c.state, "closed");
+  assert.equal(calls, 1);
+
+  c.connect(); // the page has a token again
+  await flush();
+  assert.equal(calls, 2, "connect() refreshes once");
+  assert.equal(FakeSocket.instances.length, 3);
+  assert.deepEqual(FakeSocket.last.protocols, ["actioncable-v1-ext-json"]);
+
+  c.close();
+  c.connect(); // the refresh gave none, so connect() asks once more
+  await flush();
+  assert.equal(calls, 3);
   assert.equal(tokenOf(FakeSocket.last), "fresh");
 });
 
