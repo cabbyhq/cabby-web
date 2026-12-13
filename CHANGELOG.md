@@ -4,6 +4,12 @@
 
 - The repository moved to `github.com/cabbyhq/cabby-web`; links, package metadata and install
   commands name the new location.
+- After `refreshToken` runs, the token in the URL's query is no longer sent: the client drops the
+  parameter (`tokenParam`, a new option, default `jid`) from the URL it connects to. A
+  `refreshToken` that gives no token (after a logout, say) used to leave the expired token in the
+  URL, so the server answered `token_expired` again and the client reconnected without end; it now
+  connects with no token at all. If the server still answers `token_expired` after a refresh that
+  gave no token, the client stops, as for any other `reconnect: false`; `connect()` starts again.
 
 ## 0.4.1 (2026-11-30)
 

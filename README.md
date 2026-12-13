@@ -73,6 +73,7 @@ resolves against the page.
 |---|---|---|
 | `token` | none | A JWT, or a function returning one (or a promise), called before each connection attempt |
 | `refreshToken` | none | A function returning a new JWT (or a promise), called after the server answers `token_expired`; that token is used from then on |
+| `tokenParam` | `"jid"` | The URL's query parameter that holds a token; left out of the URL once `refreshToken` has run |
 | `reconnect` | `{ minDelay: 500, maxDelay: 10000 }` | Retry delays in ms, doubling with jitter; `false` to stay disconnected |
 | `pingInterval` | `3000` | The server's `--ping_interval`, in ms |
 | `missedPings` | `2` | Pings that may go missing before the connection counts as dead and is replaced |
@@ -114,7 +115,9 @@ the URL's query (`?jid=`) works too, and the subprotocol one wins when both are 
 server answers `token_expired`, a client with `refreshToken` (or a token function) reconnects with
 a new token; any other `reconnect: false` from the server stops the client. A `refreshToken` that
 fails is asked again after the reconnect delay; one that gives no token lets the client connect
-without one (the server then asks the app, if it can).
+without one (the server then asks the app, if it can). Either way the expired token in the URL
+(`tokenParam`) is not sent again, and when the server still answers `token_expired` after a
+refresh that gave no token, the client stops.
 
 `tokenFromPage()` loads the current page again in the background (with its cookies, and not from
 the cache) and reads the new token from its `<meta name="cabby-token">`, else from the `jid`

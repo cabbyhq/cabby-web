@@ -1,6 +1,7 @@
 import { backoff } from "./backoff.ts";
 import { Emitter } from "./emitter.ts";
 import { Subscription, type Link, type SubscriptionOptions } from "./subscription.ts";
+import { TOKEN_PARAM } from "./token.ts";
 
 const PROTOCOL = "actioncable-v1-ext-json";
 const TOKEN_PROTOCOL = "cabby-token.";
@@ -32,6 +33,11 @@ export interface ClientOptions {
    * on (none: connect without one). tokenFromPage() reads it from the page's meta tags.
    */
   refreshToken?: () => string | undefined | Promise<string | undefined>;
+  /**
+   * The URL's query parameter that holds a token (default "jid"). The client stops sending it once
+   * refreshToken has given a token, or none.
+   */
+  tokenParam?: string;
   /** The WebSocket implementation (default: the global WebSocket). */
   WebSocket?: WebSocketConstructor;
   /** Retry delays, or false to stay disconnected after a drop. */
@@ -69,7 +75,7 @@ export type ClientEvents = {
 type Frame = Record<string, any>;
 
 export class Client extends Emitter<ClientEvents> {
-  readonly #url: string;
+  #url: string;
   readonly #options: ClientOptions;
   readonly #Socket: WebSocketConstructor;
   readonly #subs = new Map<string, Subscription>();
@@ -78,6 +84,8 @@ export class Client extends Emitter<ClientEvents> {
   #current: ClientState = "idle";
   #token: ClientOptions["token"];
   #refreshing = false;
+  /** The last refresh gave no token: another token_expired is not worth a retry. */
+  #refreshGaveNone = false;
   #sid: string | undefined;
   #wasRestored = false;
   #everConnected = false;
@@ -161,6 +169,7 @@ export class Client extends Emitter<ClientEvents> {
     if (this.#current === "connecting" || this.#current === "connected") return;
     this.#stopped = false;
     this.#attempts = 0;
+    this.#refreshGaveNone = false;
     this.#open();
   }
 
@@ -194,6 +203,8 @@ export class Client extends Emitter<ClientEvents> {
       if (this.#refreshing) {
         this.#token = token;
         this.#refreshing = false;
+        this.#refreshGaveNone = !token;
+        this.#url = withParam(this.#url, this.#options.tokenParam ?? TOKEN_PARAM, undefined);
       }
       this.#dial(token);
     };
@@ -271,9 +282,10 @@ export class Client extends Emitter<ClientEvents> {
 
     let willReconnect = !this.#stopped && this.#options.reconnect !== false;
     if (server && !server.reconnect) {
-      // An expired token is worth another attempt when the client can get a new one.
+      // An expired token is worth another attempt when the client can get a new one: not when
+      // the last refresh gave none, so the client presented no token of its own.
       const expired = server.reason === "token_expired";
-      this.#refreshing = expired && !!this.#options.refreshToken;
+      this.#refreshing = expired && !!this.#options.refreshToken && !this.#refreshGaveNone;
       willReconnect &&= expired && (this.#refreshing || typeof this.#token === "function");
     }
     if (willReconnect) this.#scheduleReconnect();
@@ -376,8 +388,10 @@ function resolveUrl(url: string): string {
   return resolved.toString();
 }
 
-function withParam(url: string, name: string, value: string): string {
+/** The URL with the query parameter set, or removed when the value is undefined. */
+function withParam(url: string, name: string, value: string | undefined): string {
   const u = new URL(url);
-  u.searchParams.set(name, value);
+  if (value === undefined) u.searchParams.delete(name);
+  else u.searchParams.set(name, value);
   return u.toString();
 }

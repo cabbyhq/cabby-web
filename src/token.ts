@@ -1,3 +1,6 @@
+/** The query parameter that holds a token in a cable URL: cabby-rails' default jwt_param. */
+export const TOKEN_PARAM = "jid";
+
 export interface PageTokenOptions {
   /** The page to load (default: the current one). */
   url?: string;
@@ -9,7 +12,7 @@ export interface PageTokenOptions {
  * A refreshToken function: loads the page again in the background and reads the new token from
  * its cabby-token meta tag, else from the query of its action-cable-url meta tag.
  */
-export function tokenFromPage({ url, param = "jid" }: PageTokenOptions = {}): () => Promise<string | undefined> {
+export function tokenFromPage({ url, param = TOKEN_PARAM }: PageTokenOptions = {}): () => Promise<string | undefined> {
   return async () => {
     const res = await fetch(url ?? location.href, { credentials: "same-origin", cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -81,6 +81,17 @@ describe("JWT authentication and server disconnects", { skip: SKIP }, () => {
     assert.equal(net.sockets.length, 2);
   });
 
+  test("a refreshToken with no token drops the expired one from the URL", async () => {
+    const { c, net, disconnects } = open({ refreshToken: () => undefined }, `${server.url}?jid=${token("fay", now() - 10)}`);
+    await waitFor(() => disconnects.length === 2, "the second disconnect");
+    assert.deepEqual(disconnects, [
+      { reason: "token_expired", willReconnect: true },
+      { reason: "unauthorized", willReconnect: false },
+    ]);
+    assert.equal(net.sockets.length, 2);
+    assert.equal(c.state, "closed");
+  });
+
   test("a server disconnect that says not to reconnect is honored", async () => {
     const { c, net, disconnects } = open({ token: token("carl") });
     await c.stream("jwt-room").ready();
