@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-15)
+
+Signed restore credentials stay on the WebSocket connection, `session_moved` starts a fresh
+session, and expired tokens leave the URL after `refreshToken`.
 
 - With Cabby 0.8.0, `sessionId` and Turbo's `X-Socket-ID` header carry only the session id.
   The client sends the full signed `sid` on WebSocket reconnects. After a `session_moved`
