@@ -128,7 +128,7 @@ export class Client extends Emitter<ClientEvents> {
 
   /** The session id for X-Socket-ID and exclude_socket, without the restore token. */
   get sessionId(): string | undefined {
-    return this.#sid?.split("--", 1)[0];
+    return bareSid(this.#sid);
   }
 
   /** Whether the last connection restored the previous session. */
@@ -397,6 +397,16 @@ function resolveUrl(url: string): string {
   const resolved = new URL(url, base);
   resolved.protocol = resolved.protocol.replace(/^http/, "ws");
   return resolved.toString();
+}
+
+function bareSid(sid: string | undefined): string | undefined {
+  if (!sid) return undefined;
+  const last = sid.lastIndexOf("--");
+  if (last < 0) return sid;
+  const head = sid.slice(0, last);
+  const first = head.indexOf("--");
+  const bare = first < 0 ? head : head.slice(0, first);
+  return bare || undefined;
 }
 
 function withParam(url: string, name: string, value: string): string {

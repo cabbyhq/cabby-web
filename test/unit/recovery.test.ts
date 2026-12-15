@@ -39,9 +39,12 @@ test("a signed welcome exposes only the id and sends the full sid on reconnect",
   assert.equal(client.sessionId, "sid-1");
   const next = reconnect();
   assert.equal(new URL(next.url).searchParams.get("sid"), "sid-1--first--token");
-  next.welcome("sid-1--second", { restored: true });
-  assert.equal(client.sessionId, "sid-1");
-  assert.equal(new URL(reconnect().url).searchParams.get("sid"), "sid-1--second");
+  next.welcome("req---second", { restored: true });
+  assert.equal(client.sessionId, "req-");
+  const third = reconnect();
+  assert.equal(new URL(third.url).searchParams.get("sid"), "req---second");
+  third.welcome("--token");
+  assert.equal(client.sessionId, undefined);
 });
 
 test("session_moved starts a fresh session and resubscribes", (t) => {
