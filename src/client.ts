@@ -87,6 +87,7 @@ export class Client extends Emitter<ClientEvents> {
   #refreshing = false;
   /** The last refresh gave no token: until a connection is welcomed, another token_expired is final. */
   #refreshGaveNone = false;
+  /** The complete welcome sid, including any restore token, for the next WebSocket connection. */
   #sid: string | undefined;
   #wasRestored = false;
   #everConnected = false;
@@ -125,9 +126,9 @@ export class Client extends Emitter<ClientEvents> {
     return this.#current;
   }
 
-  /** The session id from the last welcome; presented to the server on reconnect. */
+  /** The session id for X-Socket-ID and exclude_socket, without the restore token. */
   get sessionId(): string | undefined {
-    return this.#sid;
+    return this.#sid?.split("--", 1)[0];
   }
 
   /** Whether the last connection restored the previous session. */
@@ -208,7 +209,7 @@ export class Client extends Emitter<ClientEvents> {
         this.#token = token;
         this.#refreshing = false;
         this.#refreshGaveNone = !token;
-        this.#url = withToken(this.#url, this.#options.tokenParam ?? TOKEN_PARAM, token);
+        this.#url = replaceParam(this.#url, this.#options.tokenParam ?? TOKEN_PARAM, token);
       }
       this.#dial(token);
     };
@@ -325,6 +326,11 @@ export class Client extends Emitter<ClientEvents> {
         this.#ws?.send('{"command":"pong"}');
         return;
       case "disconnect":
+        if (frame.reason === "session_moved") {
+          // Another connection now owns this session. Start fresh even if the original URL had a sid.
+          this.#sid = undefined;
+          this.#url = replaceParam(this.#url, "sid", undefined);
+        }
         this.#serverDisconnect = { reason: String(frame.reason ?? ""), reconnect: frame.reconnect === true };
         return;
       default:
@@ -399,11 +405,11 @@ function withParam(url: string, name: string, value: string): string {
   return u.toString();
 }
 
-/** The URL with its token parameter, if it has one, set to the token, or removed without one. */
-function withToken(url: string, name: string, token: string | undefined): string {
+/** Replaces or removes a query parameter only when the URL already has it. */
+function replaceParam(url: string, name: string, value: string | undefined): string {
   const u = new URL(url);
   if (!u.searchParams.has(name)) return url;
-  if (token) u.searchParams.set(name, token);
+  if (value) u.searchParams.set(name, value);
   else u.searchParams.delete(name);
   return u.toString();
 }

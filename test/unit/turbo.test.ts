@@ -262,7 +262,7 @@ test("Turbo's requests carry the session id as X-Socket-ID, read at each request
   assert.deepEqual(page.turboRequest({ Accept: "text/html" }), { Accept: "text/html", "X-Socket-ID": "sid-1" });
   FakeSocket.last.drop();
   t.mock.timers.tick(100);
-  FakeSocket.last.welcome("sid-2");
+  FakeSocket.last.welcome("sid-2--restore-token");
   assert.deepEqual(page.turboRequest(), { "X-Socket-ID": "sid-2" });
 });
 

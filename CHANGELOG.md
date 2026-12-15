@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With Cabby 0.8.0, `sessionId` and Turbo's `X-Socket-ID` header carry only the session id.
+  The client sends the full signed `sid` on WebSocket reconnects. After a `session_moved`
+  disconnect it reconnects with a fresh session and subscribes again.
 - The repository moved to `github.com/cabbyhq/cabby-web`; links, package metadata and install
   commands name the new location.
 - After `refreshToken` runs, the expired token in the URL's query is no longer sent: the token

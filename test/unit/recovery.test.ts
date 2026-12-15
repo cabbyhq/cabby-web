@@ -11,12 +11,12 @@ const ROOM = '{"channel":"$pubsub","stream_name":"room"}';
 const LOBBY = '{"channel":"$pubsub","stream_name":"lobby"}';
 const q = (s: string) => JSON.stringify(s);
 
-function setup(t: TestContext) {
+function setup(t: TestContext, sid = "sid-1") {
   t.mock.method(Math, "random", () => 0.5);
   const client = testClient({ reconnect: { minDelay: 100, maxDelay: 1000 } }, "ws://cable.test/cable?room=1");
   const connects: ConnectEvent[] = [];
   client.on("connect", (e) => connects.push(e));
-  FakeSocket.last.welcome("sid-1");
+  FakeSocket.last.welcome(sid);
   const reconnect = () => {
     FakeSocket.last.drop();
     t.mock.timers.tick(75);
@@ -26,11 +26,53 @@ function setup(t: TestContext) {
 }
 
 test("a reconnect presents the previous session id as the sid query parameter", (t) => {
-  const { reconnect } = setup(t);
+  const { client, reconnect } = setup(t);
+  assert.equal(client.sessionId, "sid-1");
   const next = reconnect();
   assert.equal(next.url, "ws://cable.test/cable?room=1&sid=sid-1");
   next.welcome("sid-2");
   assert.equal(reconnect().url, "ws://cable.test/cable?room=1&sid=sid-2");
+});
+
+test("a signed welcome exposes only the id and sends the full sid on reconnect", (t) => {
+  const { client, reconnect } = setup(t, "sid-1--first--token");
+  assert.equal(client.sessionId, "sid-1");
+  const next = reconnect();
+  assert.equal(new URL(next.url).searchParams.get("sid"), "sid-1--first--token");
+  next.welcome("sid-1--second", { restored: true });
+  assert.equal(client.sessionId, "sid-1");
+  assert.equal(new URL(reconnect().url).searchParams.get("sid"), "sid-1--second");
+});
+
+test("session_moved starts a fresh session and resubscribes", (t) => {
+  const { client, socket, reconnect, connects } = setup(t, "sid-1--first");
+  const disconnects: unknown[] = [];
+  client.on("disconnect", (event) => disconnects.push(event));
+  const room = client.stream("room");
+  socket.receive({ type: "confirm_subscription", identifier: ROOM });
+  socket.receive({ type: "disconnect", reason: "session_moved", reconnect: true });
+
+  const next = reconnect();
+  assert.deepEqual(disconnects, [{ reason: "session_moved", willReconnect: true }]);
+  assert.equal(client.sessionId, undefined);
+  assert.equal(next.url, "ws://cable.test/cable?room=1");
+  next.welcome("sid-2--second");
+  assert.deepEqual(connects.at(-1), { restored: false, reconnected: true });
+  assert.equal(client.sessionId, "sid-2");
+  assert.equal(JSON.parse(next.sent[0]!).command, "subscribe");
+  next.receive({ type: "confirm_subscription", identifier: ROOM });
+  assert.equal(room.state, "subscribed");
+  assert.equal(new URL(reconnect().url).searchParams.get("sid"), "sid-2--second");
+});
+
+test("session_moved also removes a sid supplied in the original URL", () => {
+  const client = testClient({ reconnect: false }, "ws://cable.test/cable?room=1&sid=sid-1--original");
+  FakeSocket.last.welcome("sid-1--first");
+  FakeSocket.last.receive({ type: "disconnect", reason: "session_moved", reconnect: true });
+  FakeSocket.last.drop();
+  assert.equal(client.state, "closed");
+  client.connect();
+  assert.equal(FakeSocket.last.url, "ws://cable.test/cable?room=1");
 });
 
 test("a restored session keeps its subscriptions and asks only for the missed messages", (t) => {

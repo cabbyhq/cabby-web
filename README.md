@@ -153,8 +153,9 @@ fetch("/messages", { method: "POST", headers: { "X-Socket-ID": cabby.sessionId ?
 ```
 
 [`startTurboStreams`](#turbo-streams) adds it to Turbo's requests (links, forms) to the page's
-own origin only, since the id is also what the client presents to restore its session; a frame or
-a visit to another origin does not get it. Without it:
+own origin only. When Cabby signs the session id, `sessionId` and the header contain only the
+id. The client keeps the restore token for the WebSocket reconnect. Without `startTurboStreams`,
+add the header in a `turbo:before-fetch-request` listener.
 
 ```js
 document.addEventListener("turbo:before-fetch-request", (event) => {
@@ -265,8 +266,11 @@ same client it does nothing; with another client it throws.
 
 ## Recovery
 
-The client remembers the session id from the server's welcome and the stream position
-(`stream`, `epoch`, `offset`) of each message. On reconnect it sends the session id as `?sid=`:
+The client remembers the full `sid` from the server's welcome and the stream position
+(`stream`, `epoch`, `offset`) of each message. On reconnect it sends the full value as `?sid=`,
+including the restore token when present. If the server disconnects the client with
+`session_moved`, another connection has taken over the session. The client drops the old
+`sid` and starts a fresh session on its next connection.
 
 - Session restored: the server keeps the subscriptions; the client asks each one for the
   messages after its last position.
