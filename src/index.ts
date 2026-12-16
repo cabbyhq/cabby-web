@@ -4,9 +4,11 @@ export type {
   ClientEvents,
   ClientOptions,
   ClientState,
+  Codec,
   ConnectEvent,
   DisconnectEvent,
   ReconnectOptions,
+  TransportFactory,
   WebSocketConstructor,
   WebSocketLike,
 } from "./client.ts";

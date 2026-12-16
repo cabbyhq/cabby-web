@@ -1,7 +1,7 @@
 # @cabby/web
 
 The browser client for [Cabby](https://github.com/cabbyhq/cabby), the real-time server. No
-dependencies, about 3.9 KB minified and gzipped. Missed messages come back after a short
+dependencies, about 4.5 KB minified and gzipped. Missed messages come back after a short
 disconnect, and a server-rendered page gets those broadcast [since it was
 rendered](#server-rendered-pages-since); signed streams, whispers and presence work out of the
 box, and so do Rails' `turbo_stream_from` tags with [`@cabby/web/turbo`](#turbo-streams).
@@ -79,6 +79,10 @@ resolves against the page.
 | `missedPings` | `2` | Pings that may go missing before the connection counts as dead and is replaced |
 | `historyTimeout` | `5000` | How long a subscription waits for the answer to a history request, in ms; for one sent with the subscribe, from the confirmation |
 | `WebSocket` | the global one | A WebSocket implementation, for runtimes without a global |
+| `codec` | extended JSON | WebSocket frame encoder and decoder, see [Binary codecs](#binary-codecs) |
+| `fallback` | none | Transport to use if WebSocket cannot connect, see [HTTP long polling](#http-long-polling) |
+| `fallbackAfter` | `1` | Consecutive failed WebSocket attempts before switching |
+| `transport` | none | Open this transport directly on each connection |
 | `autoConnect` | `true` | `false` waits for `connect()` |
 
 Client:
@@ -107,6 +111,80 @@ Subscription:
 
 Also exported: `tokenFromPage(options)`, a ready-made `refreshToken` (see [Tokens](#tokens)).
 From `@cabby/web/turbo`: `startTurboStreams(client, options)` (see [Turbo Streams](#turbo-streams)).
+
+## Binary codecs
+
+The default client speaks `actioncable-v1-ext-json`. Import one of the optional codecs to use
+binary WebSocket frames. Each module is self-contained and adds no dependencies.
+
+```js
+import { createClient } from "@cabby/web";
+import { msgpackCodec } from "@cabby/web/msgpack";
+
+const cabby = createClient("/cable", { codec: msgpackCodec() });
+```
+
+For Protobuf, import `protobufCodec` from `@cabby/web/protobuf` and pass `codec: protobufCodec()`.
+The defaults negotiate `actioncable-v1-ext-msgpack` and `actioncable-v1-ext-protobuf`. Both
+carry signed session restore and stream history. Pass `{ extended: false }` to either factory
+for a server using the base `actioncable-v1-msgpack` or `actioncable-v1-protobuf` protocol.
+Base Protobuf replies omit session and stream positions. For presence, use JSON or MessagePack.
+The Protobuf schema has no presence fields or commands.
+
+`@cabby/web/msgpack` also exports `encodeMsgpack(value)` and `decodeMsgpack(bytes)`. These
+handle JSON values and `Uint8Array` byte strings. Decoding requires one complete value, unique
+string map keys, safe integers and at most 128 nested containers. Custom WebSocket codecs
+implement the `Codec` interface exported from `@cabby/web`.
+
+## HTTP long polling
+
+Enable the server's long-polling endpoint and pass its URL to `longPolling`. The client can
+then connect even on networks that block WebSocket upgrades.
+
+```js
+import { createClient } from "@cabby/web";
+import { longPolling } from "@cabby/web/long-polling";
+
+const cabby = createClient("/cable", {
+  fallback: longPolling("/lp"),
+  fallbackAfter: 1,
+});
+```
+
+A failed upgrade, a close before `welcome` or a stalled handshake counts as a failed attempt.
+A welcome resets the count. An explicit server disconnect follows the usual reconnect and token
+refresh rules. Once the client switches to HTTP, automatic retries keep using HTTP. A later
+`close()` followed by `connect()` tries WebSocket again. To use HTTP from the start, pass
+`{ transport: longPolling("/lp") }`.
+
+A relative endpoint resolves against the cable URL using HTTP or HTTPS. Use a trusted endpoint.
+It receives the cable query parameters, including the full signed `sid` on reconnect and the JWT
+under `tokenParam` (default `jid`). Keep credentials in the client options or cable URL so
+`refreshToken` can replace them. HTTP always uses newline-delimited JSON, even with a binary
+WebSocket codec. The server must expose `X-Anycable-Poll-ID` or `X-Cabby-Poll-ID` on the initial
+response and accept `X-Anycable-Poll-ID` on later POSTs. For a cross-origin endpoint, configure
+CORS to allow the request headers and expose the response header.
+
+| `longPolling(url, options)` | Default | |
+|---|---|---|
+| `cooldown` | `100` | Milliseconds between idle polls |
+| `sendBuffer` | `50` | Milliseconds to batch outgoing commands before interrupting an idle poll |
+| `credentials` | `"same-origin"` | Fetch credentials mode |
+| `fetch` | global `fetch` | Fetch implementation |
+| `tokenHeader` | none | Send the JWT in this header instead of the query. `Authorization` uses `Bearer`, custom headers receive the raw token |
+
+Local heartbeats use `pingInterval` while the server holds a poll open. They leave the last
+server time used for history intact. After a minute without a response the heartbeats stop
+so the client can detect a stalled request.
+
+For import maps, pin the optional modules to the corresponding standalone build in `dist/`.
+These new entry points require a build with the unreleased changes.
+
+| Import | File |
+|---|---|
+| `@cabby/web/msgpack` | `cabby-web-msgpack.min.js` |
+| `@cabby/web/protobuf` | `cabby-web-protobuf.min.js` |
+| `@cabby/web/long-polling` | `cabby-web-long-polling.min.js` |
 
 ## Tokens
 
@@ -154,7 +232,7 @@ fetch("/messages", { method: "POST", headers: { "X-Socket-ID": cabby.sessionId ?
 
 [`startTurboStreams`](#turbo-streams) adds it to Turbo's requests (links, forms) to the page's
 own origin only. When Cabby signs the session id, `sessionId` and the header contain only the
-id. The client keeps the restore token for the WebSocket reconnect. Without `startTurboStreams`,
+id. The client keeps the restore token for the next connection. Without `startTurboStreams`,
 add the header in a `turbo:before-fetch-request` listener.
 
 ```js
@@ -384,7 +462,6 @@ What `since` cannot promise:
 - Durable Streams over HTTP
 - the SSE fallback
 - the Pusher protocol
-- msgpack and protobuf encodings
 
 ## Compatibility
 
@@ -403,8 +480,9 @@ CABBY_BIN=/path/to/cabby npm run test:integration
 npm run build && npm run size && npm run smoke
 ```
 
-`npm run build` writes `dist/`: the ES modules with their type declarations, and
-`dist/cabby-web.min.js` and `dist/cabby-web-turbo.min.js`. Releases are described in [RELEASING.md](RELEASING.md).
+`npm run build` writes `dist/`: the ES modules with their type declarations, and one
+standalone minified ES module for the client and each optional entry point. Releases are
+described in [RELEASING.md](RELEASING.md).
 
 The integration tests start the `cabby` binary that `CABBY_BIN` names, or the one on the `PATH`,
 and are skipped without one. The tests run the TypeScript sources directly through Node's type

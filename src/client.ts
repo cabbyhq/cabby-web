@@ -3,12 +3,26 @@ import { Emitter } from "./emitter.ts";
 import { Subscription, type Link, type SubscriptionOptions } from "./subscription.ts";
 import { TOKEN_PARAM } from "./token.ts";
 
-const PROTOCOL = "actioncable-v1-ext-json";
+export interface Codec {
+  /** The WebSocket subprotocol offered to the server. */
+  readonly protocol: string;
+  /** Receive binary frames as ArrayBuffer where supported. */
+  readonly binary?: boolean;
+  encode(frame: Record<string, unknown>): string | Uint8Array;
+  decode(data: string | ArrayBuffer | Uint8Array): Record<string, unknown> | undefined;
+}
+
+const JSON_CODEC: Codec = {
+  protocol: "actioncable-v1-ext-json",
+  encode: (frame) => JSON.stringify(frame),
+  decode: (data) => JSON.parse(String(data)),
+};
 const TOKEN_PROTOCOL = "cabby-token.";
 
 /** The parts of a WebSocket the client uses; browsers' and Node's WebSocket fit. */
 export interface WebSocketLike {
-  send(data: string): void;
+  binaryType?: string;
+  send(data: string | ArrayBufferView | ArrayBuffer | Blob): void;
   close(code?: number, reason?: string): void;
   onopen: ((event: any) => void) | null;
   onmessage: ((event: any) => void) | null;
@@ -17,6 +31,15 @@ export interface WebSocketLike {
 }
 
 export type WebSocketConstructor = new (url: string, protocols?: string | string[]) => WebSocketLike;
+
+/** Opens a JSON transport. The resolved cable URL includes the session id on reconnect. */
+export type TransportFactory = (options: {
+  url: string;
+  token?: string;
+  tokenParam: string;
+  sid?: string;
+  pingInterval: number;
+}) => WebSocketLike;
 
 export interface ReconnectOptions {
   /** Delay before the first retry, in ms (default 500); it doubles on each failed attempt. */
@@ -41,6 +64,14 @@ export interface ClientOptions {
   tokenParam?: string;
   /** The WebSocket implementation (default: the global WebSocket). */
   WebSocket?: WebSocketConstructor;
+  /** WebSocket frame format (default extended JSON). */
+  codec?: Codec;
+  /** Open a JSON transport in place of WebSocket, e.g. longPolling("/lp"). */
+  transport?: TransportFactory;
+  /** Switch to this transport after WebSocket failures before welcome. */
+  fallback?: TransportFactory;
+  /** Consecutive failed WebSocket connections before switching (default 1). */
+  fallbackAfter?: number;
   /** Retry delays, or false to stay disconnected after a drop. */
   reconnect?: ReconnectOptions | false;
   /** The server's ping interval in ms (default 3000, the server's --ping_interval). */
@@ -78,7 +109,10 @@ type Frame = Record<string, any>;
 export class Client extends Emitter<ClientEvents> {
   #url: string;
   readonly #options: ClientOptions;
-  readonly #Socket: WebSocketConstructor;
+  readonly #Socket?: WebSocketConstructor;
+  #transport?: TransportFactory;
+  #failures = 0;
+  #codec: Codec = JSON_CODEC;
   readonly #subs = new Map<string, Subscription>();
   readonly #link: Link;
 
@@ -87,7 +121,7 @@ export class Client extends Emitter<ClientEvents> {
   #refreshing = false;
   /** The last refresh gave no token: until a connection is welcomed, another token_expired is final. */
   #refreshGaveNone = false;
-  /** The complete welcome sid, including any restore token, for the next WebSocket connection. */
+  /** The complete welcome sid, including any restore token, for the next connection. */
   #sid: string | undefined;
   #wasRestored = false;
   #everConnected = false;
@@ -109,7 +143,9 @@ export class Client extends Emitter<ClientEvents> {
     this.#options = options;
     this.#token = options.token;
     const Socket = options.WebSocket ?? (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
-    if (!Socket) throw new Error("no WebSocket implementation: pass one as the WebSocket option");
+    if (!Socket && !options.transport && !options.fallback) {
+      throw new Error("no WebSocket implementation: pass one as the WebSocket option");
+    }
     this.#Socket = Socket;
     this.#link = {
       send: (frame) => this.#send(frame),
@@ -170,7 +206,8 @@ export class Client extends Emitter<ClientEvents> {
   connect(): void {
     if (this.#current === "connecting" || this.#current === "connected") return;
     this.#stopped = false;
-    this.#attempts = 0;
+    this.#attempts = this.#failures = 0;
+    this.#transport = this.#options.transport ?? (this.#Socket ? undefined : this.#options.fallback);
     // A refresh still owed (token_expired, then a stop or close()) is done first; so is one when
     // the last gave no token, since the server has no reason to answer token_expired without one.
     this.#refreshing ||= this.#refreshGaveNone;
@@ -228,13 +265,31 @@ export class Client extends Emitter<ClientEvents> {
   }
 
   #dial(token: string | undefined): void {
-    const protocols = token ? [PROTOCOL, TOKEN_PROTOCOL + token] : [PROTOCOL];
+    const { tokenParam = TOKEN_PARAM, pingInterval = 3000, codec = JSON_CODEC } = this.#options;
+    this.#codec = this.#transport ? JSON_CODEC : codec;
     let ws: WebSocketLike;
     try {
-      ws = new this.#Socket(this.#sid ? withParam(this.#url, "sid", this.#sid) : this.#url, protocols);
+      const url = this.#sid ? withParam(this.#url, "sid", this.#sid) : this.#url;
+      if (this.#transport) {
+        ws = this.#transport({ url, token, tokenParam, sid: this.#sid, pingInterval });
+      } else {
+        const protocols = [codec.protocol];
+        if (token) protocols.push(TOKEN_PROTOCOL + token);
+        ws = new this.#Socket!(url, protocols);
+        if (codec.binary && "binaryType" in ws) {
+          try {
+            ws.binaryType = "arraybuffer";
+          } catch {
+            // Read-only binaryType: handle Blob events below.
+          }
+        }
+      }
     } catch {
-      return this.#scheduleReconnect();
+      if (!this.#transport && !this.#options.fallback) return this.#scheduleReconnect();
+      return this.#ended("closed");
     }
+    // A blocked upgrade or HTTP handshake may never fire open or close.
+    if (this.#options.fallback || this.#transport) this.#alive();
     this.#ws = ws;
     this.#opened = false;
     this.#welcomed = false;
@@ -244,11 +299,28 @@ export class Client extends Emitter<ClientEvents> {
       this.#opened = true;
       this.#alive();
     };
-    ws.onmessage = (event: { data: unknown }) => {
-      if (ws === this.#ws) this.#receive(event.data);
+    // A socket without binaryType can yield Blobs. Keep later frames and close
+    // behind any asynchronous conversion, including a final disconnect frame.
+    let pending: Promise<void> | undefined;
+    ws.onmessage = ({ data }) => {
+      if (ws !== this.#ws) return;
+      const blob = this.#codec.binary && typeof Blob !== "undefined" && data instanceof Blob;
+      if (!pending && !blob) return this.#receive(data);
+      const next = (pending ?? Promise.resolve()).then(async () => {
+        const raw = blob ? await data.arrayBuffer() : data;
+        if (ws === this.#ws) this.#receive(raw);
+      }).catch(() => {});
+      pending = next;
+      void next.then(() => {
+        if (next === pending) pending = undefined;
+      });
     };
     ws.onclose = () => {
-      if (ws === this.#ws) this.#ended(this.#serverDisconnect?.reason ?? "closed");
+      const end = () => {
+        if (ws === this.#ws) this.#ended(this.#serverDisconnect?.reason ?? "closed");
+      };
+      if (pending) void pending.then(end);
+      else end();
     };
     ws.onerror = () => {
       // a close event follows
@@ -280,12 +352,22 @@ export class Client extends Emitter<ClientEvents> {
     if (ws) ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
     const wasOpen = this.#opened;
     const server = this.#serverDisconnect;
+    this.#serverDisconnect = undefined;
+    const failed = !this.#welcomed && !server && !this.#stopped && !this.#transport;
     this.#ws = undefined;
     this.#opened = this.#welcomed = false;
     clearTimeout(this.#staleTimer as number);
     for (const sub of [...this.#subs.values()]) sub.disconnected();
 
+    const { fallback, fallbackAfter = 1 } = this.#options;
+    if (failed && fallback && ++this.#failures >= fallbackAfter) {
+      this.#transport = fallback;
+      this.#open();
+      return;
+    }
+
     let willReconnect = !this.#stopped && this.#options.reconnect !== false;
+    if (server) this.#failures = 0;
     if (server && !server.reconnect) {
       // An expired token is worth another attempt when the client can get a new one: not when
       // the last refresh gave none, so the client presented no token of its own.
@@ -309,10 +391,10 @@ export class Client extends Emitter<ClientEvents> {
 
   // --- frames ---
 
-  #receive(raw: unknown): void {
-    let frame: Frame;
+  #receive(raw: string | ArrayBuffer | Uint8Array): void {
+    let frame: Frame | undefined;
     try {
-      frame = JSON.parse(String(raw));
+      frame = this.#codec.decode(raw);
     } catch {
       return;
     }
@@ -323,7 +405,7 @@ export class Client extends Emitter<ClientEvents> {
         return this.#welcome(frame);
       case "ping":
         this.#pinged(frame.message);
-        this.#ws?.send('{"command":"pong"}');
+        this.#send({ command: "pong" });
         return;
       case "disconnect":
         if (frame.reason === "session_moved") {
@@ -340,6 +422,7 @@ export class Client extends Emitter<ClientEvents> {
 
   #welcome(frame: Frame): void {
     this.#welcomed = true;
+    this.#failures = 0;
     this.#attempts = 0;
     this.#refreshGaveNone = false;
     this.#sid = typeof frame.sid === "string" && frame.sid ? frame.sid : undefined;
@@ -375,10 +458,10 @@ export class Client extends Emitter<ClientEvents> {
     for (const sub of this.#subs.values()) sub.synced(seconds);
   }
 
-  #send(frame: object): boolean {
-    if (!this.#ws || !this.#welcomed) return false;
+  #send(frame: Record<string, unknown>): boolean {
+    if (!this.#ws || (!this.#welcomed && frame.command !== "pong")) return false;
     try {
-      this.#ws.send(JSON.stringify(frame));
+      this.#ws.send(this.#codec.encode(frame));
       return true;
     } catch {
       return false;

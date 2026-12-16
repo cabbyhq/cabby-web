@@ -3,14 +3,21 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import * as web from "@cabby/web";
-import * as turbo from "@cabby/web/turbo";
 
-for (const [name, module, expected] of [
-  ["@cabby/web", web, "createClient"],
-  ["@cabby/web/turbo", turbo, "startTurboStreams"],
+for (const [entry, expected] of [
+  ["", "createClient"],
+  ["turbo", "startTurboStreams"],
+  ["msgpack", "msgpackCodec"],
+  ["protobuf", "protobufCodec"],
+  ["long-polling", "longPolling"],
 ]) {
-  console.log(`${name} exports: ${Object.keys(module).sort().join(", ")}`);
-  if (typeof module[expected] !== "function") throw new Error(`${expected} is missing`);
+  const name = entry ? `@cabby/web/${entry}` : "@cabby/web";
+  const min = `@cabby/web/cabby-web${entry ? "-" + entry : ""}.min.js`;
+  for (const path of [name, min]) {
+    const module = await import(path);
+    console.log(`${path} exports: ${Object.keys(module).sort().join(", ")}`);
+    if (typeof module[expected] !== "function") throw new Error(`${expected} is missing`);
+  }
 }
 
 const bin = process.env.CABBY_BIN;

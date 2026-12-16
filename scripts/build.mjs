@@ -1,6 +1,4 @@
-// Builds dist/: the ES modules with type declarations (the package's entry points), and for pages
-// without a bundler one minified module per entry point: dist/cabby-web.min.js, the client, and
-// dist/cabby-web-turbo.min.js, the Turbo stream source (which takes the client as an argument).
+// Build ES modules with declarations and a standalone minified module for each entry point.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,4 +30,6 @@ const single = (entry, outfile, name) =>
   });
 
 await single("dist/index.js", "dist/cabby-web.min.js", "@cabby/web");
-await single("dist/turbo.js", "dist/cabby-web-turbo.min.js", "@cabby/web/turbo");
+for (const entry of ["turbo", "msgpack", "protobuf", "long-polling"]) {
+  await single(`dist/${entry}.js`, `dist/cabby-web-${entry}.min.js`, `@cabby/web/${entry}`);
+}

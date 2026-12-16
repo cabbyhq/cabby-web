@@ -55,7 +55,7 @@ export type SubscriptionEvents = {
 
 /** @internal What a subscription needs from its client. */
 export interface Link {
-  send(frame: object): boolean;
+  send(frame: Record<string, unknown>): boolean;
   forget(subscription: Subscription): void;
   /** The server's clock in unix seconds, as estimated from its pings. */
   serverNow(): number;
@@ -417,7 +417,7 @@ export class Subscription extends Emitter<SubscriptionEvents> {
   #subscribeFrame(): Frame {
     const frame: Frame = { command: "subscribe", identifier: this.identifier };
     if (this.#syncedAt !== undefined) frame.history = this.#historyRequest();
-    if (this.#joined) frame.presence = { id: this.#joined.id, info: this.#joined.info };
+    if (this.#joined) frame.presence = this.#presence();
     // The server may confirm any of the sends: the presence went with it only if it went with all.
     this.#joinSent = !!this.#joined && (this.#sends === 0 || this.#joinSent);
     return frame;
@@ -431,9 +431,13 @@ export class Subscription extends Emitter<SubscriptionEvents> {
     return request;
   }
 
-  #joinFrame(): Frame {
+  #presence(): Frame {
     const { id, info } = this.#joined!;
-    return { command: "join", identifier: this.identifier, presence: { id, info } };
+    return info === undefined ? { id } : { id, info };
+  }
+
+  #joinFrame(): Frame {
+    return { command: "join", identifier: this.identifier, presence: this.#presence() };
   }
 
   #sendWhenSubscribed(frame: Frame): boolean {

@@ -35,6 +35,30 @@
       "types": "./dist/turbo.d.ts",
       "import": "./dist/cabby-web-turbo.min.js"
     },
+    "./msgpack": {
+      "types": "./dist/msgpack.d.ts",
+      "import": "./dist/msgpack.js"
+    },
+    "./cabby-web-msgpack.min.js": {
+      "types": "./dist/msgpack.d.ts",
+      "import": "./dist/cabby-web-msgpack.min.js"
+    },
+    "./protobuf": {
+      "types": "./dist/protobuf.d.ts",
+      "import": "./dist/protobuf.js"
+    },
+    "./cabby-web-protobuf.min.js": {
+      "types": "./dist/protobuf.d.ts",
+      "import": "./dist/cabby-web-protobuf.min.js"
+    },
+    "./long-polling": {
+      "types": "./dist/long-polling.d.ts",
+      "import": "./dist/long-polling.js"
+    },
+    "./cabby-web-long-polling.min.js": {
+      "types": "./dist/long-polling.d.ts",
+      "import": "./dist/cabby-web-long-polling.min.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",

@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+- Use `msgpackCodec()` from `@cabby/web/msgpack` or `protobufCodec()` from `@cabby/web/protobuf`
+  for binary WebSocket frames. Both support extended and base protocols. Extended JSON remains
+  the default. The MessagePack module also exports `encodeMsgpack` and `decodeMsgpack`.
+- Set `fallback: longPolling("/lp")` from `@cabby/web/long-polling` to switch to HTTP when
+  WebSocket fails before welcome. `fallbackAfter` controls the number of failed attempts.
+  Set `transport` to use HTTP directly. Polling batches commands and uses the client's
+  reconnect, token refresh and session recovery logic.
+- The optional modules ship as separate ES modules with declarations and standalone
+  minified builds. The package still has no runtime dependencies.
+
 ## 0.5.0 (2026-12-15)
 
 Signed restore credentials stay on the WebSocket connection, `session_moved` starts a fresh
