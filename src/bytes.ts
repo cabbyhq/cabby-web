@@ -67,7 +67,7 @@ export class Reader {
   }
 
   take(n: number): number {
-    if (n < 0 || n > this.left) throw new RangeError("truncated input");
+    if (!Number.isSafeInteger(n) || n < 0 || n > this.left) throw new RangeError("truncated input");
     this.#pos += n;
     return this.#pos - n;
   }

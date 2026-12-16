@@ -36,6 +36,7 @@ class Encoder extends Writer {
   }
 
   #length(n: number, tag16: number): void {
+    if (n > 0xffffffff) throw new RangeError("MessagePack length too large");
     if (n <= 0xffff) this.#integer(tag16, 2, n);
     else this.#integer(tag16 + 1, 4, n);
   }
@@ -64,7 +65,7 @@ class Encoder extends Writer {
       else this.#length(value.length, 0xdc);
       for (const item of value) this.write(item, depth + 1);
     } else if (typeof value === "object" && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
-      const entries = Object.entries(value);
+      const entries = Object.entries(value).filter(([, item]) => item !== undefined);
       if (entries.length < 16) this.byte(0x80 + entries.length);
       else this.#length(entries.length, 0xde);
       for (const [key, item] of entries) {
@@ -84,6 +85,15 @@ class Decoder extends Reader {
     return this.view.getUint32(this.take(4));
   }
 
+  #key(): string {
+    const tag = this.byte();
+    if (tag >= 0xa0 && tag < 0xc0) return this.text(tag & 31);
+    if (tag === 0xd9) return this.text(this.byte());
+    if (tag === 0xda) return this.text(this.#u16());
+    if (tag === 0xdb) return this.text(this.#u32());
+    throw new TypeError("invalid map key");
+  }
+
   #container(count: number, map: boolean, depth: number): unknown {
     if (depth >= MAX_DEPTH) throw new RangeError("MessagePack nesting too deep");
     if (count * (map ? 2 : 1) > this.left) throw new RangeError("truncated container");
@@ -94,8 +104,8 @@ class Decoder extends Reader {
     }
     const result: Record<string, unknown> = {};
     for (let i = 0; i < count; i++) {
-      const key = this.read(depth + 1);
-      if (typeof key !== "string" || Object.hasOwn(result, key)) throw new TypeError("invalid or duplicate map key");
+      const key = this.#key();
+      if (Object.hasOwn(result, key)) throw new TypeError("duplicate map key");
       // Define even __proto__ as ordinary data.
       Object.defineProperty(result, key, {
         value: this.read(depth + 1), enumerable: true, writable: true, configurable: true,

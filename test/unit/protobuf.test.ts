@@ -59,10 +59,13 @@ test("skips unknown fields and rejects malformed tags, truncation, overflow and 
   assert.deepEqual(extended.decode(bytes(96, 1, 105, ...Array(8).fill(0), 114, 1, 0, 125, 0, 0, 0, 0, 8, 1)), {
     type: "welcome",
   });
+  assert.deepEqual(extended.decode(bytes(8, 1, 8, 0, 18, 1, 120, 26, 0)), { identifier: "x" });
   for (const data of [
     [0], [15], [8, 128], [8, ...Array(9).fill(255), 2], [18, 5, 65], [18, 1, 255],
-    [26, 1, 193], [64, ...Array(7).fill(128), 16], [74, 255, 255, 255, 255, 15],
+    [26, 1, 193], [64, ...Array(7).fill(128), 16], [64, ...Array(9).fill(255), 1], [74, 255, 255, 255, 255, 15],
   ]) assert.throws(() => extended.decode(bytes(...data)));
+  assert.deepEqual(extended.encode({ history: { since: 300.9 } }), extended.encode({ history: { since: 300 } }));
   assert.throws(() => base.encode({ history: { since: Number.MAX_SAFE_INTEGER + 1 } }));
   assert.throws(() => base.encode({ command: "invalid" }));
+  assert.throws(() => extended.encode({ command: "subscribe", identifier: "x", presence: { id: "u1" } }), /presence/);
 });

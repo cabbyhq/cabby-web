@@ -47,7 +47,7 @@ type History = { since?: number; streams?: Record<string, { epoch?: string; offs
 
 function history(request: History): Uint8Array {
   const out = new Message();
-  if (request.since !== undefined) out.int(1, request.since);
+  if (request.since !== undefined) out.int(1, Math.floor(request.since));
   for (const [name, { epoch, offset }] of Object.entries(request.streams ?? {})) {
     const stream = new Message();
     if (epoch !== undefined) stream.text(2, epoch);
@@ -62,6 +62,7 @@ function history(request: History): Uint8Array {
 
 // Clients send Message for both protocols. Only the server's envelope changes.
 function encode(frame: Record<string, unknown>): Uint8Array {
+  if (frame.presence !== undefined) throw new TypeError("Protobuf codec does not support presence");
   const out = new Message();
   if (frame.type !== undefined) out.enum(1, TYPES, frame.type);
   if (frame.command !== undefined) out.enum(2, COMMANDS, frame.command);
@@ -109,10 +110,12 @@ class Reply extends Reader {
         const type = Number(this.#varint());
         if (!TYPES[type]) return;
         if (type) frame.type = TYPES[type];
+        else delete frame.type;
       } else if (field === (extended ? 2 : 3) && wire === 2) {
         frame.identifier = this.text(Number(this.#varint()));
       } else if (field === (extended ? 3 : 5) && wire === 2) {
-        frame.message = decodeMsgpack(this.bytes(Number(this.#varint())));
+        const raw = this.bytes(Number(this.#varint()));
+        if (raw.length) frame.message = decodeMsgpack(raw);
       } else if (field === (extended ? 4 : 6) && wire === 2) {
         frame.reason = this.text(Number(this.#varint()));
       } else if (field === (extended ? 5 : 7) && wire === 0) {
@@ -122,7 +125,9 @@ class Reply extends Reader {
       } else if (extended && field === 7 && wire === 2) {
         frame.epoch = this.text(Number(this.#varint()));
       } else if (extended && field === 8 && wire === 0) {
-        frame.offset = safeInteger(BigInt.asIntN(64, this.#varint()));
+        const offset = safeInteger(BigInt.asIntN(64, this.#varint()));
+        if (offset < 0) throw new RangeError("negative offset");
+        frame.offset = offset;
       } else if (extended && field === 9 && wire === 2) {
         frame.sid = this.text(Number(this.#varint()));
       } else if (extended && field === 10 && wire === 0) {
@@ -140,6 +145,7 @@ export function protobufCodec({ extended = true } = {}): Codec {
   return {
     protocol: extended ? "actioncable-v1-ext-protobuf" : "actioncable-v1-protobuf",
     binary: true,
+    presence: false,
     encode,
     decode(data) {
       if (typeof data !== "string") return new Reply(data).decode(extended);

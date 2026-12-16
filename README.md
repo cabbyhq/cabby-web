@@ -128,8 +128,9 @@ For Protobuf, import `protobufCodec` from `@cabby/web/protobuf` and pass `codec:
 The defaults negotiate `actioncable-v1-ext-msgpack` and `actioncable-v1-ext-protobuf`. Both
 carry signed session restore and stream history. Pass `{ extended: false }` to either factory
 for a server using the base `actioncable-v1-msgpack` or `actioncable-v1-protobuf` protocol.
-Base Protobuf replies omit session and stream positions. For presence, use JSON or MessagePack.
-The Protobuf schema has no presence fields or commands.
+Base Protobuf replies omit session and stream positions. For presence, use JSON or MessagePack:
+the Protobuf schema has no presence fields or commands, so `presence.join()`, `leave()` and
+`info()` fail with a clear error when `protobufCodec()` is active.
 
 `@cabby/web/msgpack` also exports `encodeMsgpack(value)` and `decodeMsgpack(bytes)`. These
 handle JSON values and `Uint8Array` byte strings. Decoding requires one complete value, unique
@@ -138,8 +139,8 @@ implement the `Codec` interface exported from `@cabby/web`.
 
 ## HTTP long polling
 
-Enable the server's long-polling endpoint and pass its URL to `longPolling`. The client can
-then connect even on networks that block WebSocket upgrades.
+Enable the server's long-polling endpoint (`--poll`, default `/lp`) and pass its URL to
+`longPolling`. The client can then connect even on networks that block WebSocket upgrades.
 
 ```js
 import { createClient } from "@cabby/web";
@@ -152,13 +153,18 @@ const cabby = createClient("/cable", {
 ```
 
 A failed upgrade, a close before `welcome` or a stalled handshake counts as a failed attempt.
-A welcome resets the count. An explicit server disconnect follows the usual reconnect and token
-refresh rules. Once the client switches to HTTP, automatic retries keep using HTTP. A later
-`close()` followed by `connect()` tries WebSocket again. To use HTTP from the start, pass
+A welcome resets the count. Once WebSocket has connected, at least two consecutive pre-welcome
+failures are required before switching, so a brief server restart retries WebSocket first. An
+explicit server disconnect follows the usual reconnect and token refresh rules. Once HTTP reaches
+`welcome`, automatic retries keep using HTTP; if an HTTP fallback attempt fails before `welcome`
+(for example, HTTP 404 when polling is not enabled), the next retry tries WebSocket again. A later
+`close()` followed by `connect()` also starts with WebSocket. To use HTTP from the start, pass
 `{ transport: longPolling("/lp") }`.
 
-A relative endpoint resolves against the cable URL using HTTP or HTTPS. Use a trusted endpoint.
-It receives the cable query parameters, including the full signed `sid` on reconnect and the JWT
+A relative endpoint resolves against the cable URL using HTTP or HTTPS. Only `http:` and `https:`
+endpoints are accepted, and a `wss://` cable URL refuses an `http://` polling endpoint. Use a
+trusted endpoint: the opening request receives the cable query parameters, including the full
+signed `sid` on reconnect (dropped from subsequent polls once the poll id is issued) and the JWT
 under `tokenParam` (default `jid`). Keep credentials in the client options or cable URL so
 `refreshToken` can replace them. HTTP always uses newline-delimited JSON, even with a binary
 WebSocket codec. The server must expose `X-Anycable-Poll-ID` or `X-Cabby-Poll-ID` on the initial
@@ -171,7 +177,7 @@ CORS to allow the request headers and expose the response header.
 | `sendBuffer` | `50` | Milliseconds to batch outgoing commands before interrupting an idle poll |
 | `credentials` | `"same-origin"` | Fetch credentials mode |
 | `fetch` | global `fetch` | Fetch implementation |
-| `tokenHeader` | none | Send the JWT in this header instead of the query. `Authorization` uses `Bearer`, custom headers receive the raw token |
+| `tokenHeader` | none | Send the JWT in this header instead of the query (for Cabby, use `"X-JID"` or `"X-<jwt_param>"`; `"Authorization"` sends `Bearer <token>` for custom proxies) |
 
 Local heartbeats use `pingInterval` while the server holds a poll open. They leave the last
 server time used for history intact. After a minute without a response the heartbeats stop
@@ -456,6 +462,7 @@ What `since` cannot promise:
 | Whispers | on for public streams; `--streams_whisper` for signed ones |
 | Presence, history, restored sessions, `since` | a broker, e.g. `--broker=memory` |
 | JWT | `--jwt_secret` (`--enforce_jwt` to require it) |
+| HTTP long polling | `--poll` (default `/lp`) |
 
 ## Not supported yet
 

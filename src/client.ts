@@ -8,6 +8,8 @@ export interface Codec {
   readonly protocol: string;
   /** Receive binary frames as ArrayBuffer where supported. */
   readonly binary?: boolean;
+  /** Whether this codec supports presence commands (default true). */
+  readonly presence?: boolean;
   encode(frame: Record<string, unknown>): string | Uint8Array;
   decode(data: string | ArrayBuffer | Uint8Array): Record<string, unknown> | undefined;
 }
@@ -111,6 +113,8 @@ export class Client extends Emitter<ClientEvents> {
   readonly #options: ClientOptions;
   readonly #Socket?: WebSocketConstructor;
   #transport?: TransportFactory;
+  #usingFallback = false;
+  #wsEverWelcomed = false;
   #failures = 0;
   #codec: Codec = JSON_CODEC;
   readonly #subs = new Map<string, Subscription>();
@@ -147,6 +151,7 @@ export class Client extends Emitter<ClientEvents> {
       throw new Error("no WebSocket implementation: pass one as the WebSocket option");
     }
     this.#Socket = Socket;
+    this.#codec = options.transport || (!Socket && options.fallback) ? JSON_CODEC : (options.codec ?? JSON_CODEC);
     this.#link = {
       send: (frame) => this.#send(frame),
       forget: (sub) => {
@@ -154,6 +159,7 @@ export class Client extends Emitter<ClientEvents> {
       },
       serverNow: () => Math.floor((Date.now() + this.#clockOffset) / 1000),
       historyTimeout: options.historyTimeout ?? 5000,
+      supportsPresence: () => this.#codec.presence !== false,
     };
     if (options.autoConnect !== false) this.connect();
   }
@@ -207,7 +213,10 @@ export class Client extends Emitter<ClientEvents> {
     if (this.#current === "connecting" || this.#current === "connected") return;
     this.#stopped = false;
     this.#attempts = this.#failures = 0;
+    this.#usingFallback = false;
+    this.#wsEverWelcomed = false;
     this.#transport = this.#options.transport ?? (this.#Socket ? undefined : this.#options.fallback);
+    this.#codec = this.#transport ? JSON_CODEC : (this.#options.codec ?? JSON_CODEC);
     // A refresh still owed (token_expired, then a stop or close()) is done first; so is one when
     // the last gave no token, since the server has no reason to answer token_expired without one.
     this.#refreshing ||= this.#refreshGaveNone;
@@ -351,19 +360,27 @@ export class Client extends Emitter<ClientEvents> {
     const ws = this.#ws;
     if (ws) ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
     const wasOpen = this.#opened;
+    const wasWelcomed = this.#welcomed;
     const server = this.#serverDisconnect;
     this.#serverDisconnect = undefined;
-    const failed = !this.#welcomed && !server && !this.#stopped && !this.#transport;
+    const failed = !wasWelcomed && !server && !this.#stopped && !this.#transport;
     this.#ws = undefined;
     this.#opened = this.#welcomed = false;
     clearTimeout(this.#staleTimer as number);
     for (const sub of [...this.#subs.values()]) sub.disconnected();
 
     const { fallback, fallbackAfter = 1 } = this.#options;
-    if (failed && fallback && ++this.#failures >= fallbackAfter) {
+    const needed = this.#wsEverWelcomed ? Math.max(fallbackAfter, 2) : fallbackAfter;
+    if (failed && fallback && ++this.#failures >= needed) {
       this.#transport = fallback;
+      this.#usingFallback = true;
       this.#open();
       return;
+    }
+    if (this.#usingFallback && !wasWelcomed && !server && !this.#stopped) {
+      this.#transport = undefined;
+      this.#usingFallback = false;
+      this.#failures = 0;
     }
 
     let willReconnect = !this.#stopped && this.#options.reconnect !== false;
@@ -422,6 +439,7 @@ export class Client extends Emitter<ClientEvents> {
 
   #welcome(frame: Frame): void {
     this.#welcomed = true;
+    if (!this.#transport) this.#wsEverWelcomed = true;
     this.#failures = 0;
     this.#attempts = 0;
     this.#refreshGaveNone = false;

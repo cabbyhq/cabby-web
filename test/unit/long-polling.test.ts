@@ -35,7 +35,10 @@ function server() {
       credentials: init.credentials,
       signal,
       body: String(init.body),
-      commands() { return this.body.split("\n").map((line) => JSON.parse(line)); },
+      commands() {
+        assert.ok(this.body.endsWith("\n"), "non-empty JSONL body must end with newline");
+        return this.body.slice(0, -1).split("\n").map((line) => JSON.parse(line));
+      },
       respond(frames, headers, status = 200) {
         const body = frames.map((frame) => JSON.stringify(frame)).join("\r\n\n");
         resolve(new Response(body, { status, headers }));
@@ -146,6 +149,15 @@ test("a polling 401 delivers token_expired before close and uses the fresh token
   await setImmediate();
   assert.equal(client.state, "connected");
   t.mock.timers.tick(100);
+  // Empty 401 on an established poll id (e.g. expired TTL) reconnects and restores instead of stopping.
+  last().respond([], {}, 401);
+  await setImmediate();
+  assert.equal(client.state, "connecting");
+  t.mock.timers.tick(500);
+  await setImmediate();
+  assert.equal(last().headers.has(POLL_ID), false);
+  assert.equal(last().url.searchParams.get("sid"), welcome.sid);
+  // Empty 401 on the opening POST still stops the client as unauthorized.
   last().respond([], {}, 401);
   await setImmediate();
   assert.equal(client.state, "closed");
@@ -169,6 +181,10 @@ test("fallback restores a WebSocket session, catches up, retries HTTP failures a
   ws.drop();
   t.mock.timers.tick(10);
   assert.equal(FakeSocket.instances.length, 2);
+  // First pre-welcome failure after a previous WS welcome retries WebSocket once before falling back.
+  FakeSocket.last.refuse();
+  t.mock.timers.tick(20);
+  assert.equal(FakeSocket.instances.length, 3);
   FakeSocket.last.refuse();
   await setImmediate();
   assert.equal(last().url.searchParams.get("sid"), welcome.sid);
@@ -176,6 +192,7 @@ test("fallback restores a WebSocket session, catches up, retries HTTP failures a
   await setImmediate();
   assert.equal(client.restored, true);
   t.mock.timers.tick(50);
+  assert.equal(last().url.searchParams.has("sid"), false);
   assert.deepEqual(last().commands(), [{
     command: "history", identifier, history: { since: 12, streams: { s: { epoch: "e", offset: 1 } } },
   }]);
@@ -199,7 +216,7 @@ test("fallback restores a WebSocket session, catches up, retries HTTP failures a
   t.mock.timers.tick(20);
   await setImmediate();
   assert.equal(last().url.searchParams.has("sid"), false);
-  assert.equal(FakeSocket.instances.length, 2);
+  assert.equal(FakeSocket.instances.length, 3);
 });
 
 test("only consecutive pre-welcome failures count and an explicit connect starts with WebSocket", async (t) => {
@@ -324,4 +341,136 @@ test("delivers complete lines before EOF and joins UTF-8 split across chunks", a
   writer.close();
   await setImmediate();
   assert.equal(client.state, "closed");
+});
+
+test("commands queued while an idle poll body is streaming do not abort or drop server frames", async (t) => {
+  let idleWriter!: ReadableStreamDefaultController<Uint8Array>;
+  let call = 0;
+  let idleAborted = false;
+  const sentBodies: string[] = [];
+  const fetch: typeof globalThis.fetch = async (_url, init = {}) => {
+    call++;
+    if (call === 1) {
+      return new Response(JSON.stringify(welcome) + "\n", { headers: { [POLL_ID]: "p1" } });
+    }
+    if (call === 2) {
+      return new Response(JSON.stringify({ type: "confirm_subscription", identifier: '{"channel":"$pubsub","stream_name":"s"}' }) + "\n");
+    }
+    if (call === 3) {
+      init.signal?.addEventListener("abort", () => { idleAborted = true; });
+      const stream = new ReadableStream<Uint8Array>({ start(c) { idleWriter = c; } });
+      return new Response(stream);
+    }
+    sentBodies.push(String(init.body ?? ""));
+    return new Response("");
+  };
+  const client = testClient({ transport: longPolling("/lp", { fetch, cooldown: 10, sendBuffer: 10 }) });
+  const sub = client.stream("s");
+  const received: unknown[] = [];
+  sub.on("message", (m) => received.push(m));
+  await setImmediate();
+  t.mock.timers.tick(10);
+  await setImmediate();
+  t.mock.timers.tick(10);
+  await setImmediate();
+  // Idle poll #3 has resolved its 200 headers, body is still streaming; queue a command now.
+  assert.equal(sub.perform("ping"), true);
+  t.mock.timers.tick(10);
+  await setImmediate();
+  assert.equal(idleAborted, false);
+  idleWriter.enqueue(new TextEncoder().encode(JSON.stringify({ identifier: sub.identifier, message: "kept" }) + "\n"));
+  idleWriter.close();
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(received, ["kept"]);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.deepEqual(JSON.parse(sentBodies[0]!.trim()), {
+    command: "message", identifier: sub.identifier, data: '{"action":"ping"}',
+  });
+  client.close();
+});
+
+test("rejects non-HTTP schemes and wss to http downgrade, and strips tokenParam when tokenHeader is set", async () => {
+  for (const endpoint of ["http://cable.test/lp", "data:text/plain,hi", "ws://cable.test/lp"]) {
+    assert.throws(() => longPolling(endpoint)({
+      url: "wss://cable.test/cable?jid=secret", tokenParam: "jid", pingInterval: 3000,
+    }));
+  }
+  const { fetch, last } = server();
+  const client = testClient({
+    transport: longPolling("/lp", { fetch, tokenHeader: "X-JID" }),
+    token: "",
+  }, "wss://cable.test/cable?jid=stale&room=1");
+  await setImmediate();
+  assert.equal(last().url.href, "https://cable.test/lp?room=1");
+  assert.equal(last().headers.get("X-JID"), "stale");
+  client.close();
+});
+
+test("HTTP 401 ignores non-disconnect frames, invalid poll ids are rejected, and 404 fallback returns to WebSocket", async (t) => {
+  const { fetch, last } = server();
+  const client = testClient({
+    transport: longPolling("/lp", { fetch }),
+    reconnect: false,
+  });
+  await setImmediate();
+  last().respond([welcome, { identifier: "x", message: "bad" }, expired], {}, 401);
+  await setImmediate();
+  assert.equal(client.state, "closed");
+  assert.equal(client.sessionId, undefined);
+
+  const s2 = server();
+  const c2 = testClient({ transport: longPolling("/lp", { fetch: s2.fetch }), reconnect: false });
+  await setImmediate();
+  s2.last().respond([welcome], { [POLL_ID]: "   " }, 200);
+  await setImmediate();
+  assert.equal(c2.state, "closed");
+
+  const s3 = server();
+  const c3 = testClient({ fallback: longPolling("/lp", { fetch: s3.fetch }), reconnect: { minDelay: 10 } });
+  FakeSocket.last.refuse();
+  await setImmediate();
+  assert.equal(s3.requests.length, 1);
+  s3.last().respond([], {}, 404);
+  await setImmediate();
+  t.mock.timers.tick(10);
+  assert.equal(FakeSocket.instances.length, 2);
+  FakeSocket.last.welcome();
+  assert.equal(c3.state, "connected");
+  c3.close();
+});
+
+test("external AbortError closes cleanly, early disconnect cancels stream, and oversized poll lines fail", async () => {
+  const { fetch, last } = server();
+  const c1 = testClient({ transport: longPolling("/lp", { fetch }), reconnect: false });
+  await setImmediate();
+  const abortErr = new Error("external abort");
+  abortErr.name = "AbortError";
+  last().reject(abortErr);
+  await setImmediate();
+  assert.equal(c1.state, "closed");
+
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"type":"disconnect","reason":"done","reconnect":false}\n'));
+    },
+    cancel() { cancelled = true; },
+  });
+  const c2 = testClient({
+    transport: longPolling("/lp", { fetch: async () => new Response(stream, { headers: { [POLL_ID]: "p1" } }) }),
+    reconnect: false,
+  });
+  await setImmediate();
+  assert.equal(c2.state, "closed");
+  assert.equal(cancelled, true);
+
+  const big = "x".repeat(1024 * 1024 + 10);
+  const c3 = testClient({
+    transport: longPolling("/lp", { fetch: async () => new Response(big, { headers: { [POLL_ID]: "p2" } }) }),
+    reconnect: false,
+  });
+  await setImmediate();
+  assert.equal(c3.state, "closed");
 });

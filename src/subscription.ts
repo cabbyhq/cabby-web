@@ -61,6 +61,8 @@ export interface Link {
   serverNow(): number;
   /** How long to wait for the answer to a history request, in ms. */
   historyTimeout: number;
+  /** Whether the active codec supports presence commands. */
+  supportsPresence(): boolean;
 }
 
 /**
@@ -199,18 +201,23 @@ export class Subscription extends Emitter<SubscriptionEvents> {
 
   /** @internal */
   join(id: string, info: unknown): void {
+    if (!this.#link.supportsPresence()) throw new Error("presence is not supported by the current codec");
     this.#joined = { id, info };
     this.#sendWhenSubscribed(this.#joinFrame());
   }
 
   /** @internal */
   leave(): void {
+    if (!this.#link.supportsPresence()) throw new Error("presence is not supported by the current codec");
     this.#joined = undefined;
     this.#sendWhenSubscribed({ command: "leave", identifier: this.identifier });
   }
 
   /** @internal */
   presenceInfo(timeout: number): Promise<PresenceInfo> {
+    if (!this.#link.supportsPresence()) {
+      return Promise.reject(new Error("presence info: not supported by the current codec"));
+    }
     return new Promise((resolve, reject) => {
       if (!this.#sendWhenSubscribed({ command: "presence", identifier: this.identifier })) {
         reject(new Error("presence info: not subscribed"));

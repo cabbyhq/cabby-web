@@ -41,6 +41,9 @@ test("round-trips nested UTF-8, binary and JSON data including special object ke
   assert.deepEqual(decodeMsgpack(padded.subarray(1, -1)), value);
   assert.deepEqual(decodeMsgpack(encoded.slice().buffer), value);
   assert.deepEqual(decodeMsgpack(encodeMsgpack(Object.create(null))), {});
+  assert.deepEqual(decodeMsgpack(encodeMsgpack({ a: 1, b: undefined, nested: { x: true, y: undefined } })), {
+    a: 1, nested: { x: true },
+  });
   assert.deepEqual(encodeMsgpack("😀"), bytes(0xa4, 0xf0, 0x9f, 0x98, 0x80));
 });
 
@@ -69,7 +72,7 @@ test("rejects non-finite numbers, unsafe wire integers, malformed UTF-8 and unsu
   for (const data of [
     [0xca, 0x7f, 0x80, 0, 0], [0xcb, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0],
     [0xcf, 0, 32, 0, 0, 0, 0, 0, 0], [0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0],
-    [0xa1, 255], [0xc1], [0x81, 0, 0], [0x82, 0xa1, 97, 0, 0xd9, 1, 97, 1],
+    [0xa1, 255], [0xc1], [0x81, 0, 0], [0x81, 0x91, 0, 0], [0x82, 0xa1, 97, 0, 0xd9, 1, 97, 1],
   ]) assert.throws(() => decodeMsgpack(bytes(...data)));
 });
 

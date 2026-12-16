@@ -13,6 +13,9 @@ export interface LongPollingOptions {
 }
 
 const POLL_ID = "X-Anycable-Poll-ID";
+const POLL_ID_RE = /^[\x21-\x7e]+$/;
+const MAX_LINE_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /** Opens a fresh HTTP polling session for each connection attempt. */
 export function longPolling(endpoint: string, options: LongPollingOptions = {}): TransportFactory {
@@ -20,14 +23,22 @@ export function longPolling(endpoint: string, options: LongPollingOptions = {}):
     const cable = new URL(url);
     cable.protocol = cable.protocol.replace(/^ws/, "http");
     const target = new URL(endpoint, cable);
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      throw new Error("long polling endpoint must use http or https");
+    }
+    if (cable.protocol === "https:" && target.protocol !== "https:") {
+      throw new Error("cannot use http long polling with a wss cable URL");
+    }
     for (const [name, value] of cable.searchParams) target.searchParams.set(name, value);
     const headers = new Headers();
-    const jwt = token ?? target.searchParams.get(tokenParam);
-    if (jwt) {
-      if (options.tokenHeader) {
-        target.searchParams.delete(tokenParam);
+    const jwt = token || target.searchParams.get(tokenParam) || undefined;
+    if (options.tokenHeader) {
+      target.searchParams.delete(tokenParam);
+      if (jwt) {
         headers.set(options.tokenHeader, options.tokenHeader.toLowerCase() === "authorization" ? "Bearer " + jwt : jwt);
-      } else target.searchParams.set(tokenParam, jwt);
+      }
+    } else if (jwt) {
+      target.searchParams.set(tokenParam, jwt);
     }
     return new PollingSocket(target, headers, options, pingInterval);
   };
@@ -108,22 +119,26 @@ class PollingSocket implements WebSocketLike {
     this.#active = new AbortController();
     const { signal } = this.#active;
     const headers = new Headers(this.#headers);
+    const opening = !this.#id;
     if (this.#id) headers.set(POLL_ID, this.#id);
-    const body = this.#queue.join("\n");
+    const body = this.#queue.length ? this.#queue.join("\n") + "\n" : "";
     this.#queue = [];
-    this.#idle = !!this.#id && !body;
+    this.#idle = !opening && !body;
     const { fetch = globalThis.fetch, credentials = "same-origin", cooldown = 100 } = this.#options;
     try {
       const response = await fetch(this.#url.href, { method: "POST", headers, credentials, body, signal });
       if (signal.aborted) return;
+      // The server has already ended this poll and flushed any queued frames into the response.
+      this.#idle = false;
       if (response.status !== 200 && response.status !== 401) throw new Error("HTTP " + response.status);
-      if (!this.#id && response.status === 200) {
-        this.#id = response.headers.get(POLL_ID) || response.headers.get("X-Cabby-Poll-ID");
-        if (!this.#id) throw new Error("missing poll id");
+      if (opening && response.status === 200) {
+        const id = (response.headers.get(POLL_ID) ?? response.headers.get("X-Cabby-Poll-ID") ?? "").trim();
+        if (!id || !POLL_ID_RE.test(id)) throw new Error("invalid poll id");
+        this.#id = id;
+        this.#url.searchParams.delete("sid");
         this.onopen?.({});
         if (this.#closed) return;
       }
-      if (response.status === 401) this.#idle = false;
       let disconnect = false;
       for await (const data of lines(response)) {
         if (signal.aborted) return;
@@ -134,6 +149,7 @@ class PollingSocket implements WebSocketLike {
         } catch {
           continue;
         }
+        if (response.status === 401 && frame?.type !== "disconnect") continue;
         if (frame?.type === "welcome" && !this.#heartbeat) this.#ping();
         this.#lastResponse = Date.now();
         this.onmessage?.({ data });
@@ -145,16 +161,14 @@ class PollingSocket implements WebSocketLike {
       }
       if (signal.aborted) return;
       this.#lastResponse = Date.now();
-      if (response.status === 401 && !disconnect) {
+      if (response.status === 401 && opening && !disconnect) {
         this.onmessage?.({ data: '{"type":"disconnect","reason":"unauthorized","reconnect":false}' });
       }
       if (disconnect || response.status === 401) return this.close();
     } catch (error) {
       if (signal.aborted) return;
-      if ((error as Error)?.name !== "AbortError") {
-        this.onerror?.(error);
-        return this.close();
-      }
+      this.onerror?.(error);
+      return this.close();
     }
     this.#active = undefined;
     this.#idle = false;
@@ -165,22 +179,41 @@ class PollingSocket implements WebSocketLike {
 // A response may split UTF-8 or a single frame across chunks, and may omit the final newline.
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) {
-    yield* (await response.text()).split("\n");
+    const text = await response.text();
+    if (text.length > MAX_BODY_BYTES) throw new Error("poll response too large");
+    for (const line of text.split("\n")) {
+      if (line.length > MAX_LINE_BYTES) throw new Error("poll frame too large");
+      yield line;
+    }
     return;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let tail = "";
+  let total = 0;
+  let finished = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        finished = true;
+        break;
+      }
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) throw new Error("poll response too large");
       const parts = (tail + decoder.decode(value, { stream: true })).split("\n");
       tail = parts.pop()!;
-      yield* parts;
+      if (tail.length > MAX_LINE_BYTES) throw new Error("poll frame too large");
+      for (const part of parts) {
+        if (part.length > MAX_LINE_BYTES) throw new Error("poll frame too large");
+        yield part;
+      }
     }
-    yield tail + decoder.decode();
+    const last = tail + decoder.decode();
+    if (last.length > MAX_LINE_BYTES) throw new Error("poll frame too large");
+    yield last;
   } finally {
+    if (!finished) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

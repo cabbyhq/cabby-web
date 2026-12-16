@@ -135,3 +135,18 @@ test("MessagePack carries presence with or without info and receives membership 
   assert.deepEqual(presence, [{ type: "join", ...member }]);
   assert.deepEqual(await info, { total: 1, records: [member] });
 });
+
+test("Protobuf fails clearly when presence methods are called", async () => {
+  const client = testClient({ WebSocket: BinarySocket, codec: protobufCodec() });
+  const sub = client.stream("s");
+  assert.throws(() => sub.presence.join("u1"), /not supported/);
+  assert.throws(() => sub.presence.leave(), /not supported/);
+  await assert.rejects(() => sub.presence.info(), /not supported/);
+  const socket = last();
+  socket.open();
+  socket.deliver(Uint8Array.of(8, 1));
+  const id = field(2, sub.identifier);
+  socket.deliver(Uint8Array.of(8, 4, ...id));
+  assert.throws(() => sub.presence.join("u1"), /not supported/);
+  await assert.rejects(() => sub.presence.info(), /not supported/);
+});
