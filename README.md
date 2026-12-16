@@ -12,8 +12,8 @@ The package is not on the npm registry, so `npm install @cabby/web` will not fin
 from GitHub, or from the file attached to a release; either way it is imported as `@cabby/web`.
 
 ```sh
-npm install github:cabbyhq/cabby-web#v0.5.0
-npm install https://github.com/cabbyhq/cabby-web/releases/download/v0.5.0/cabby-web-0.5.0.tgz
+npm install github:cabbyhq/cabby-web#v0.6.0
+npm install https://github.com/cabbyhq/cabby-web/releases/download/v0.6.0/cabby-web-0.6.0.tgz
 ```
 
 Installing from GitHub builds the package on your machine (npm fetches its build tools for that
@@ -183,8 +183,8 @@ Local heartbeats use `pingInterval` while the server holds a poll open. They lea
 server time used for history intact. After a minute without a response the heartbeats stop
 so the client can detect a stalled request.
 
-For import maps, pin the optional modules to the corresponding standalone build in `dist/`.
-These new entry points require a build with the unreleased changes.
+For import maps, pin the optional modules to the corresponding standalone build in `dist/`
+(also attached to each release).
 
 | Import | File |
 |---|---|

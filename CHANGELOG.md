@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## 0.6.0 (2026-12-16)
+
+Optional MessagePack and Protobuf WebSocket codecs, and an HTTP long-polling transport with
+automatic fallback when WebSocket upgrades are blocked.
 
 - Use `msgpackCodec()` from `@cabby/web/msgpack` or `protobufCodec()` from `@cabby/web/protobuf`
   for binary WebSocket frames. Both support extended and base protocols. Extended JSON remains
