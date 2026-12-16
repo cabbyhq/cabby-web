@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
+import { longPolling } from "../../src/long-polling.ts";
 import { decodeMsgpack, encodeMsgpack, msgpackCodec } from "../../src/msgpack.ts";
 import { protobufCodec } from "../../src/protobuf.ts";
 import { FakeSocket } from "./fake-socket.ts";
@@ -136,7 +137,7 @@ test("MessagePack carries presence with or without info and receives membership 
   assert.deepEqual(await info, { total: 1, records: [member] });
 });
 
-test("Protobuf fails clearly when presence methods are called", async () => {
+test("Protobuf fails clearly when presence methods are called, including during HTTP fallback", async () => {
   const client = testClient({ WebSocket: BinarySocket, codec: protobufCodec() });
   const sub = client.stream("s");
   assert.throws(() => sub.presence.join("u1"), /not supported/);
@@ -149,4 +150,25 @@ test("Protobuf fails clearly when presence methods are called", async () => {
   socket.deliver(Uint8Array.of(8, 4, ...id));
   assert.throws(() => sub.presence.join("u1"), /not supported/);
   await assert.rejects(() => sub.presence.info(), /not supported/);
+
+  const fetch: typeof globalThis.fetch = async () =>
+    new Response('{"type":"welcome","sid":"p1"}\n', { headers: { "X-Anycable-Poll-ID": "p1" } });
+  const fallbackClient = testClient({
+    WebSocket: BinarySocket,
+    codec: protobufCodec(),
+    fallback: longPolling("/lp", { fetch }),
+  });
+  const fallbackSub = fallbackClient.stream("room");
+  last().refuse();
+  await setImmediate();
+  assert.equal(fallbackClient.state, "connected");
+  assert.throws(() => fallbackSub.presence.join("u1"), /not supported/);
+  await assert.rejects(() => fallbackSub.presence.info(), /not supported/);
+  fallbackClient.close();
+  fallbackClient.connect();
+  const ws = last();
+  ws.open();
+  ws.deliver(Uint8Array.of(8, 1));
+  assert.equal(ws.frames.length, 1);
+  fallbackClient.close();
 });

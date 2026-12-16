@@ -151,7 +151,8 @@ export class Client extends Emitter<ClientEvents> {
       throw new Error("no WebSocket implementation: pass one as the WebSocket option");
     }
     this.#Socket = Socket;
-    this.#codec = options.transport || (!Socket && options.fallback) ? JSON_CODEC : (options.codec ?? JSON_CODEC);
+    const wsCodec = options.transport || (!Socket && options.fallback) ? JSON_CODEC : (options.codec ?? JSON_CODEC);
+    this.#codec = wsCodec;
     this.#link = {
       send: (frame) => this.#send(frame),
       forget: (sub) => {
@@ -159,7 +160,7 @@ export class Client extends Emitter<ClientEvents> {
       },
       serverNow: () => Math.floor((Date.now() + this.#clockOffset) / 1000),
       historyTimeout: options.historyTimeout ?? 5000,
-      supportsPresence: () => this.#codec.presence !== false,
+      supportsPresence: () => wsCodec.presence !== false,
     };
     if (options.autoConnect !== false) this.connect();
   }
